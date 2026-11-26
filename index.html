@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ackermann Steering Simulator</title>
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--pan:#f3f4f6;--bd:#d4d4d8}
+@media(prefers-color-scheme:dark){:root{--bg:#18181b;--fg:#f4f4f5;--mut:#a1a1aa;--pan:#27272a;--bd:#3f3f46}}
+*{box-sizing:border-box}body{margin:0;font:13px system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;height:100vh}
+#main{flex:1;display:flex;flex-direction:column;min-width:0;padding:8px;gap:8px}
+canvas{border:1px solid var(--bd);border-radius:6px;background:#eef0f2}
+#cv{width:100%;flex:1;min-height:0}#row{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}#ca{width:230px;height:230px;flex:none}
+#side{width:310px;overflow-y:auto;padding:8px;background:var(--pan);border-left:1px solid var(--bd)}
+h3{margin:12px 0 4px;font-size:12px;text-transform:uppercase;color:var(--mut)}
+.row{display:flex;justify-content:space-between;margin-top:6px}.row b{font-weight:600}
+input[type=range]{width:100%;margin:0}select,button{font:inherit;padding:3px 7px;margin:2px 2px 2px 0;max-width:100%}
+table{border-collapse:collapse;font-size:12px}td,th{padding:2px 8px;text-align:right;border-bottom:1px solid var(--bd)}th:first-child,td:first-child{text-align:left}
+#sum{font:12px ui-monospace,monospace;white-space:pre;margin-top:6px}.warn{color:#dc2626;font-weight:600}
+@media(max-width:800px){body{flex-direction:column;height:auto}#side{width:100%}#cv{height:60vh;flex:none}}
+</style></head><body>
+<div id="main"><canvas id="cv"></canvas>
+<div id="row"><canvas id="ca" width="230" height="230"></canvas><div><table id="tab"></table><div id="sum"></div></div></div></div>
+<div id="side"><div id="ctl"></div></div>
+<script>
+//PHYS-START
+const g=9.81,v0=.3,tauS=.05,RA=1.2,dt=1e-3,PI=Math.PI;
+const PRE={"Passenger car":{L:2.6,T:1.5,wf:.55,h:.55,m:1400,kz:1,rw:.32,speed:15,ratio:16,dmax:35,mu:.9,Cf:8,CdA:.7,crr:.012,sw:90},
+"RC car":{L:.3,T:.2,wf:.5,h:.04,m:3,kz:1,rw:.05,speed:2,ratio:1,dmax:30,mu:1,Cf:6,CdA:.02,crr:.03,sw:15},
+"Rover (UGV)":{L:1,T:.8,wf:.5,h:.25,m:40,kz:1,rw:.15,speed:3,ratio:4,dmax:35,mu:.7,Cf:6,CdA:.15,crr:.05,sw:60}};
+const S0={maneuver:0,model:1,preset:0,drive:0,sw:90,ratio:16,dmax:35,ack:100,toe:0,speed:15,L:2.6,T:1.5,wf:.55,h:.55,m:1400,kz:1,rw:.32,
+mu:.9,Cf:8,CrCf:1,crr:.012,CdA:.7,rho:.5,Fr:.5};
+let S=Object.assign({},S0),D={},Q,Vk,Nw,dcAct,dW,tsim,lift,Lf,alW,omW,trail=[];
+const cl=(x,a,b)=>Math.max(a,Math.min(b,x));
+function derive(){const{L,T,m}=S;D.lr=S.wf*L;D.lf=L-D.lr;D.xr=[D.lf,D.lf,-D.lr,-D.lr];D.yr=[T/2,-T/2,T/2,-T/2];D.W=m*g;D.Iz=S.kz*m*(L*L+T*T)/12;
+D.Ns=[D.lr,D.lr,D.lf,D.lf].map(x=>D.W*x/(2*L));D.Cc=[1,1,S.CrCf,S.CrCf].map(x=>S.Cf*x);D.dr=[[0,0,.5,.5],[.5,.5,0,0],[.25,.25,.25,.25]][S.drive];
+D.dcMax=limitDc(1.5);D.Rmin=L/Math.tan(Math.max(D.dcMax,1e-3));}
+function innerAngle(a){if(a<1e-9)return 0;const A=S.ack/100,R=S.L/Math.tan(a);return a+A*(Math.atan2(S.L,R-S.T/2)-a);}
+function limitDc(c){const sg=Math.sign(c),dmx=S.dmax*PI/180;let a=Math.min(Math.abs(c),1.5);
+if(innerAngle(a)>dmx){let lo=0,hi=a;for(let k=0;k<30;k++){const mid=(lo+hi)/2;if(innerAngle(mid)>dmx)hi=mid;else lo=mid;}a=lo;}return sg*a;}
+function wheelAngles(dc,toe=S.toe){const A=S.ack/100;let din=0,dout=0;
+if(Math.abs(dc)>=1e-9){const R=S.L/Math.tan(Math.abs(dc)),a=Math.abs(dc);din=a+A*(Math.atan2(S.L,R-S.T/2)-a);dout=a+A*(Math.atan2(S.L,R+S.T/2)-a);}
+const t=toe*PI/180;return dc>=0?[din-t,dout+t]:[-dout-t,-din+t];}
+function updateSteer(dtf){const sw=[S.sw,S.sw*(tsim>1),S.sw*Math.sin(2*PI*.25*tsim)][S.maneuver];
+const cmd=limitDc(sw/S.ratio*PI/180);dcAct+=(cmd-dcAct)*(1-Math.exp(-dtf/.08));const[a,b]=wheelAngles(dcAct);dW=[a,b,0,0];}
+function loadT(SFx,SFy){const Nf=(-S.h*SFx+D.W*D.lr)/S.L,Nr=D.W-Nf,T=-S.h*SFy/S.T,q=S.rho;
+const Nt=[Nf/2+q*T,Nf/2-q*T,Nr/2+(1-q)*T,Nr/2-(1-q)*T];lift=Math.min(...Nt)<=0;for(let i=0;i<4;i++)Nw[i]+=dt*(Math.max(Nt[i],0)-Nw[i])/tauS;}
+function integ(vx,vy,wz){const c=Math.cos(Q[2]),s=Math.sin(Q[2]);Q[0]+=dt*(vx*c-vy*s);Q[1]+=dt*(vx*s+vy*c);Q[2]+=dt*wz;}
+function stepKin(){const am=.5*g;Vk+=dt*cl(2*(S.speed-Vk),-am,am);const b=Math.atan(D.lr/S.L*Math.tan(dcAct));
+Q[3]=Vk*Math.cos(b);Q[4]=Vk*Math.sin(b);Q[5]=Vk*Math.cos(b)*Math.tan(dcAct)/S.L;integ(Q[3],Q[4],Q[5]);loadT(0,S.m*Vk*Q[5]);Lf.fxb.fill(0);Lf.fyb.fill(0);}
+function stepDyn(){const[vx,vy,wz]=[Q[3],Q[4],Q[5]],Fm=S.Fr*D.W,Fd=cl(2*S.m*(S.speed-vx),-Fm,Fm);let SFx=0,SFy=0,SM=0;
+for(let i=0;i<4;i++){const u=vx-wz*D.yr[i],v=vy+wz*D.xr[i],c=Math.cos(dW[i]),s=Math.sin(dW[i]),al_=c*u+s*v,lat=-s*u+c*v,al=-Math.atan(lat/(Math.abs(al_)+v0)),N=Nw[i],lim=S.mu*N;
+let fx=Fd*D.dr[i]-S.crr*N*Math.tanh(al_/.1);fx=cl(fx,-.95*lim,.95*lim);
+const fm=Math.sqrt(Math.max(lim*lim-fx*fx,(.05*lim)**2)),fy=fm*Math.tanh(D.Cc[i]*N*al/Math.max(fm,1e-9)),fxb=fx*c-fy*s,fyb=fx*s+fy*c;
+Lf.fxb[i]=fxb;Lf.fyb[i]=fyb;Lf.fxw[i]=fx;Lf.fyw[i]=fy;Lf.fym[i]=fm;SFx+=fxb;SFy+=fyb;SM+=D.xr[i]*fyb-D.yr[i]*fxb;}
+const V=Math.hypot(vx,vy),ax=(SFx-.5*RA*S.CdA*V*vx)/S.m+wz*vy,ay=(SFy-.5*RA*S.CdA*V*vy)/S.m-wz*vx,aw=SM/D.Iz;
+loadT(SFx,SFy);integ(vx,vy,wz);Q[3]=vx+dt*ax;Q[4]=vy+dt*ay;Q[5]=wz+dt*aw;Vk=Math.hypot(Q[3],Q[4]);}
+function wheelKin(){for(let i=0;i<4;i++){const u=Q[3]-Q[5]*D.yr[i],v=Q[4]+Q[5]*D.xr[i],c=Math.cos(dW[i]),s=Math.sin(dW[i]),a=c*u+s*v,l=-s*u+c*v;alW[i]=-Math.atan2(l,Math.abs(a)+.02);omW[i]=a/S.rw;}}
+function reset(){derive();Q=[0,0,0,S.speed,0,0];Vk=S.speed;Nw=D.Ns.slice();dcAct=0;dW=[0,0,0,0];tsim=0;lift=false;trail=[];
+Lf={fxb:[0,0,0,0],fyb:[0,0,0,0],fxw:[0,0,0,0],fyw:[0,0,0,0],fym:[1,1,1,1]};alW=[0,0,0,0];omW=[0,0,0,0];}
+//PHYS-END
+// ---------- UI ----------
+const SL=(k,l,a,b,s)=>["sl",k,l,a,b,s],SE=(k,l,o)=>["se",k,l,o];
+const CFG=[["Steering",SE("maneuver","Maneuver",["Manual (hold angle)","Step steer after 1 s","Sine steer 0.25 Hz"]),SE("model","Model",["Kinematic (no slip)","Dynamic (tire slip)"]),
+SL("sw","Steering wheel angle [deg] (amplitude)",-720,720,1),SL("ratio","Steering ratio (wheel : road)",1,30,.5),SL("dmax","Max inner road-wheel angle [deg]",10,60,1),
+SL("ack","Ackermann percentage [%]",0,150,1),SL("toe","Front toe-in [deg]",-3,3,.05),SL("speed","Target speed [m/s]",0,30,.5)],
+["Vehicle",SE("preset","Preset (loads values)",Object.keys(PRE)),SL("L","Wheelbase L [m]",.2,4,.01),SL("T","Track width T [m]",.15,2.2,.01),SL("wf","Front weight fraction",.3,.7,.01),
+SL("h","CG height h [m]",.03,1.2,.01),SL("m","Mass [kg]",1,3000,1),SL("kz","Yaw inertia factor",.5,2,.05),SL("rw","Wheel radius [m]",.03,.5,.005)],
+["Tires and drive",SE("drive","Drive layout",["RWD","FWD","AWD"]),SL("mu","Tire friction mu",.1,1.5,.01),SL("Cf","Front cornering coeff Cf [1/rad]",2,20,.5),
+SL("CrCf","Rear / front cornering ratio",.4,2,.05),SL("crr","Rolling resistance coeff",0,.1,.001),SL("CdA","Aero drag Cd*A [m2]",0,2,.01),
+SL("rho","Front share of lateral load transfer",0,1,.05),SL("Fr","Max drive force / weight",.1,1,.05)]];
+const ctl=document.getElementById("ctl"),inp={},val={};let paused=false;
+ctl.innerHTML='<button id="bR">Reset</button><button id="bZ">Pause</button><button id="bC">Centre steering</button>';
+for(const sec of CFG){const h=document.createElement("h3");h.textContent=sec[0];ctl.appendChild(h);
+for(const it of sec.slice(1)){const d=document.createElement("div"),[t,k,lab]=it;
+if(t==="se"){d.innerHTML=`<div class="row"><span>${lab}</span></div><select>${it[3].map((o,i)=>`<option value="${i}">${o}</option>`).join("")}</select>`;
+const e=d.querySelector("select");inp[k]=e;e.onchange=()=>{S[k]=+e.value;if(k==="preset"){Object.assign(S,PRE[Object.keys(PRE)[S.preset]]);sync();reset();}
+else if(k==="maneuver")tsim=0;else if(k==="model"&&S.model===0)Vk=Math.hypot(Q[3],Q[4]);derive();};}
+else{d.innerHTML=`<div class="row"><span>${lab}</span><b></b></div><input type="range" min="${it[3]}" max="${it[4]}" step="${it[5]}">`;
+const r=d.querySelector("input");inp[k]=r;val[k]=d.querySelector("b");r.oninput=()=>{S[k]=+r.value;val[k].textContent=S[k];derive();};}
+ctl.appendChild(d);}}
+function sync(){for(const k in inp){inp[k].value=S[k];if(val[k])val[k].textContent=+(+S[k]).toFixed(3);}}
+bR.onclick=()=>{S=Object.assign({},S0);sync();reset();};bC.onclick=()=>{S.sw=0;sync();};
+bZ.onclick=()=>{paused=!paused;bZ.textContent=paused?"Resume":"Pause";};
+sync();reset();
+const cv=document.getElementById("cv"),ctx=cv.getContext("2d"),ca=document.getElementById("ca"),cx2=ca.getContext("2d");
+function arrow(x,y,dx,dy,col,half){const l=Math.hypot(dx,dy);if(l<1e-6)return;ctx.strokeStyle=ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+dx,y+dy);ctx.stroke();
+const a=Math.atan2(dy,dx),h=Math.min(.12*half/3,l*.4);ctx.beginPath();ctx.moveTo(x+dx,y+dy);ctx.lineTo(x+dx-h*Math.cos(a-.4),y+dy-h*Math.sin(a-.4));ctx.lineTo(x+dx-h*Math.cos(a+.4),y+dy-h*Math.sin(a+.4));ctx.fill();}
+function draw(){const dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr;}
+const half=Math.max(3*S.L,.8),Sc=Math.min(W,H)/(2*half);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+ctx.setTransform(dpr*Sc,0,0,-dpr*Sc,dpr*W/2,dpr*H/2);ctx.translate(-Q[0],-Q[1]);ctx.lineWidth=2/Sc;
+const gs=Math.pow(2,Math.round(Math.log2(Math.max(S.L,.1)))),hw=W/Sc/2+gs,hh=H/Sc/2+gs;ctx.fillStyle="#9aa0a6";
+for(let x=Math.floor((Q[0]-hw)/gs)*gs;x<=Q[0]+hw;x+=gs)for(let y=Math.floor((Q[1]-hh)/gs)*gs;y<=Q[1]+hh;y+=gs)ctx.fillRect(x-.012*half,y-.012*half,.024*half,.024*half);
+ctx.strokeStyle="#2563eb";ctx.beginPath();trail.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]));ctx.stroke();
+ctx.save();ctx.translate(Q[0],Q[1]);ctx.rotate(Q[2]);const L=S.L,rw=S.rw,ww=.6*rw,ov=.2*L,ext=14*L;
+ctx.setLineDash([.03*half,.03*half]);ctx.strokeStyle="#d9661a";
+for(let j=0;j<2;j++){const dx=-Math.sin(dW[j]),dy=Math.cos(dW[j]);ctx.beginPath();ctx.moveTo(D.xr[j]-ext*dx,D.yr[j]-ext*dy);ctx.lineTo(D.xr[j]+ext*dx,D.yr[j]+ext*dy);ctx.stroke();}
+ctx.strokeStyle="#888";ctx.beginPath();ctx.moveTo(-D.lr,-ext);ctx.lineTo(-D.lr,ext);ctx.stroke();ctx.setLineDash([]);
+ctx.fillStyle="#cfe0ff";ctx.strokeStyle="#1e3a8a";ctx.fillRect(-D.lr-ov,-.45*S.T,L+2*ov,.9*S.T);ctx.strokeRect(-D.lr-ov,-.45*S.T,L+2*ov,.9*S.T);
+for(let j=0;j<4;j++){ctx.save();ctx.translate(D.xr[j],D.yr[j]);ctx.rotate(dW[j]);ctx.fillStyle="#222";ctx.fillRect(-rw,-ww/2,2*rw,ww);ctx.restore();}
+ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(0,0,.02*half,0,7);ctx.fill();ctx.stroke();
+const sf=.35*L/(S.m*g/4);for(let j=0;j<4;j++)arrow(D.xr[j],D.yr[j],Lf.fxb[j]*sf,Lf.fyb[j]*sf,"#c026d3",half);
+if(Math.abs(Q[5])>1e-3&&Math.hypot(Q[3],Q[4])>.05){ctx.fillStyle="#dc2626";ctx.beginPath();ctx.arc(-Q[4]/Q[5],Q[3]/Q[5],.05*half,0,7);ctx.fill();}
+ctx.restore();ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle="#444";ctx.font="12px system-ui";
+ctx.fillText("orange = wheel axle lines (meet at ICR if Ackermann is right)   magenta = tire force   red dot = ICR from velocity",8,16);
+const c=cx2,M=34,Z=230-M-8,px=d=>M+d/60*Z,py=d=>230-M-d/60*Z;c.clearRect(0,0,230,230);c.strokeStyle="#bbb";c.lineWidth=1;c.font="10px system-ui";c.fillStyle="#444";
+for(let d=0;d<=60;d+=20){c.beginPath();c.moveTo(px(d),py(0));c.lineTo(px(d),py(60));c.moveTo(px(0),py(d));c.lineTo(px(60),py(d));c.stroke();c.fillText(d,px(d)-5,230-M+12);c.fillText(d,M-18,py(d)+3);}
+c.fillText("inner wheel [deg]",70,226);c.save();c.translate(10,150);c.rotate(-PI/2);c.fillText("outer wheel [deg]",0,0);c.restore();
+const A=S.ack/100,line=(f,col,dash)=>{c.strokeStyle=col;c.setLineDash(dash||[]);c.lineWidth=1.6;c.beginPath();for(let k=0;k<=160;k++){const[x,y]=f(k/160);k?c.lineTo(px(x),py(y)):c.moveTo(px(x),py(y));}c.stroke();c.setLineDash([]);};
+line(t=>{const di=t*PI/3;return[di*180/PI,Math.atan2(Math.sin(di),Math.cos(di)+S.T/S.L*Math.sin(di))*180/PI];},"#000");
+line(t=>[t*60,t*60],"#888",[4,3]);
+line(t=>{const a=Math.max(t*1.2,1e-9),R=S.L/Math.tan(a),i=a+A*(Math.atan2(S.L,R-S.T/2)-a),o=a+A*(Math.atan2(S.L,R+S.T/2)-a);return[i*180/PI,o*180/PI];},"#2563eb");
+const[iL,iR]=dcAct>=0?[dW[0],dW[1]]:[-dW[1],-dW[0]];c.fillStyle="#dc2626";c.beginPath();c.arc(px(Math.abs(iL)*180/PI),py(Math.abs(iR)*180/PI),4,0,7);c.fill();
+c.fillStyle="#444";c.fillText("black ideal  grey parallel  blue current",M+4,14);}
+function report(){const f=(x,d=2)=>(x>=0?"+":"")+x.toFixed(d),dg=x=>x*180/PI,[vx,vy,wz]=[Q[3],Q[4],Q[5]],V=Math.hypot(vx,vy);
+let t="<tr><th>Wheel</th><th>steer [deg]</th><th>slip [deg]</th><th>w [rad/s]</th><th>rpm</th><th>N [N]</th><th>Fy [N]</th><th>Fx [N]</th></tr>";
+["FL","FR","RL","RR"].forEach((n,i)=>t+=`<tr><td>${n}</td><td>${f(dg(dW[i]))}</td><td>${f(dg(alW[i]))}</td><td>${f(omW[i])}</td><td>${f(omW[i]*30/PI,0)}</td><td>${Nw[i].toFixed(0)}</td><td>${f(Lf.fyw[i],0)}</td><td>${f(Lf.fxw[i],0)}</td></tr>`);
+document.getElementById("tab").innerHTML=t;
+const[din,dout]=dcAct>=0?[Math.abs(dW[0]),Math.abs(dW[1])]:[Math.abs(dW[1]),Math.abs(dW[0])],dI=Math.atan2(Math.sin(din),Math.cos(din)+S.T/S.L*Math.sin(din)),ay=V*wz;
+let o=`Model: ${S.model?"dynamic (tire slip)":"kinematic (no slip)"}\nVirtual wheel ${f(dg(dcAct))} deg   inner/outer ${dg(din).toFixed(2)} / ${dg(dout).toFixed(2)} deg\nIdeal outer ${dg(dI).toFixed(2)} deg (error ${f(dg(dout-dI))})\n`;
+if(Math.abs(dcAct)>1e-3)o+=`Rear-axle radius (geometry) ${(S.L/Math.tan(Math.abs(dcAct))).toFixed(2)} m\n`;
+if(Math.abs(wz)>1e-3)o+=`Actual path radius V/wz ${(V/Math.abs(wz)).toFixed(2)} m\n`;
+o+=`Min turn radius at max steer ${D.Rmin.toFixed(2)} m\nSpeed ${V.toFixed(2)} m/s (${(V*3.6).toFixed(1)} km/h)\nLateral accel ${f(ay/g)} g   yaw rate ${f(dg(wz),1)} deg/s\n`;
+if(V>.1)o+=`Body slip angle ${f(dg(Math.atan2(vy,vx)))} deg\n`;
+if(S.model&&Math.abs(ay)>.05*g&&V>1)o+=`Understeer gradient ${f(dg(dcAct-S.L*wz/V)/(ay/g))} deg/g (+ under, - over)\n`;
+o+=`Rollover threshold ${(S.T/(2*S.h)).toFixed(2)} g | tire limit ${S.mu.toFixed(2)}\n`;
+const el=document.getElementById("sum");el.textContent=o;const w2=[];
+if(S.model){if([0,1].some(i=>Math.abs(Lf.fyw[i])>=.95*Lf.fym[i]))w2.push("FRONT TIRES SATURATED (understeer)");if([2,3].some(i=>Math.abs(Lf.fyw[i])>=.95*Lf.fym[i]))w2.push("REAR TIRES SATURATED (oversteer risk)");}
+if(lift)w2.push("WHEEL LIFT-OFF / ROLLOVER RISK");if(w2.length){const d=document.createElement("div");d.className="warn";d.textContent=w2.join(" | ");el.appendChild(d);}}
+let last=performance.now(),fr=0;
+function loop(t){const el=Math.min((t-last)/1000,.05);last=t;
+if(!paused){updateSteer(el);for(let k=0,n=Math.round(el/dt);k<n;k++)S.model?stepDyn():stepKin();
+if(![...Q,...Nw].every(isFinite))reset();tsim+=el;wheelKin();if(fr%2===0){trail.push([Q[0],Q[1]]);if(trail.length>3000)trail.shift();}if(fr++%8===0)report();}
+draw();requestAnimationFrame(loop);}
+updateSteer(.03);wheelKin();report();requestAnimationFrame(loop);
+</script></body></html>
