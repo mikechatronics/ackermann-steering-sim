@@ -4,11 +4,11 @@ An interactive simulator for **Ackermann steering geometry** and its effect on v
 handling. Change the Ackermann percentage, toe, steering ratio, chassis, tires and drive
 layout, and watch the wheel angles, tire slip, ICR and handling balance respond.
 
-[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=YOUR-USERNAME/ackermann-steering-sim)
+[![Open in MATLAB Online](https://www.mathworks.com/images/responsive/global/open-in-matlab-online.svg)](https://matlab.mathworks.com/open/github/v1?repo=mikechatronics/ackermann-steering-sim)
 
 ## Try it in your browser (no install)
 
-**[Open the web version](https://YOUR-USERNAME.github.io/ackermann-steering-sim/)**, or download
+**[Open the web version](https://mikechatronics.github.io/ackermann-steering-sim/)**, or download
 [`index.html`](index.html) and double-click it. It runs offline in any browser and uses the same
 physics as the MATLAB version.
 
